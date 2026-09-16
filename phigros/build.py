@@ -15,7 +15,7 @@ DIST = "dist"
 WORK = "work"
 ASSETS = os.path.join(DIST, "assets", "phigros")
 LEVEL_ORDER = ["EZ", "HD", "IN", "AT", "Legacy"]
-CHART_ID_PREFIX = {"EZ": "0", "HD": "1", "IN": "3", "AT": "4"}
+CHART_ID_PREFIX = {"EZ": "0", "HD": "1", "IN": "2", "AT": "3"}
 ILLUSTRATION_ORDER = ["illustration.png", "illustrationlowres.png", "illustrationblur.png"]
 EDITION = "Phigros"
 
