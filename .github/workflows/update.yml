@@ -1,0 +1,157 @@
+name: Update Phigros Charts
+
+on:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-charts
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      URL_PREFIX: ${{ vars.URL_PREFIX }}
+      EXTRACT_CHART: ${{ vars.EXTRACT_CHART }}
+      EXTRACT_ILLUSTRATION: ${{ vars.EXTRACT_ILLUSTRATION }}
+      EXTRACT_ILLUSTRATION_BLUR: ${{ vars.EXTRACT_ILLUSTRATION_BLUR }}
+      EXTRACT_ILLUSTRATION_LOWRES: ${{ vars.EXTRACT_ILLUSTRATION_LOWRES }}
+      EXTRACT_MUSIC: ${{ vars.EXTRACT_MUSIC }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure push credentials
+        run: |
+          if [ -n "$PUSH_TOKEN" ]; then
+            git remote set-url origin "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git"
+          fi
+          # Tune git for large binary pushes (avoids HTTP 500 / sideband disconnect)
+          git config http.postBuffer 524288000
+          git config http.version HTTP/1.1
+        env:
+          PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libvorbis-dev libogg-dev ffmpeg
+          pip install -r requirements.txt
+
+      - name: Fetch previous dist (incremental cache)
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          ref: dist
+          path: dist-cache
+          fetch-depth: 1
+
+      - name: Run update
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/dist-cache/assets" ]; then
+            export DIST_PREV="$GITHUB_WORKSPACE/dist-cache"
+            echo "incremental cache found in $DIST_PREV"
+          else
+            echo "no previous dist found, will do a full extraction"
+          fi
+          python main.py
+        timeout-minutes: 90
+
+      - name: Commit version and manifest to source branch
+        run: |
+          git add version.txt extract.manifest.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "source branch unchanged"
+          else
+            git -c user.name="$GITHUB_ACTOR" -c user.email="$GITHUB_ACTOR@users.noreply.github.com" commit -m "Update Phigros version to $(cat version.txt)"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi
+
+      - name: Publish dist branch
+        run: |
+          set -e
+          push_with_retry() {
+            for attempt in 1 2 3; do
+              if git push origin "$1"; then
+                return 0
+              fi
+              echo "push of $1 attempt $attempt failed, retrying in 15s..."
+              sleep 15
+            done
+            echo "push of $1 failed after 3 attempts"
+            exit 1
+          }
+
+          if ! git ls-remote --exit-code --heads origin dist >/dev/null 2>&1; then
+            git checkout --force --orphan dist
+            git rm -rf . >/dev/null 2>&1 || true
+            git -c user.name="$GITHUB_ACTOR" -c user.email="$GITHUB_ACTOR@users.noreply.github.com" commit --allow-empty -m "Initialize dist branch"
+            git push origin dist
+          fi
+          git checkout --force -B dist origin/dist
+          # Overlay the fresh dist tree onto the branch (blobs with identical
+          # content are deduplicated, so weekly pushes stay small).
+          rm -rf chapters assets index.html 2>/dev/null || true
+          cp -r dist/chapters dist/assets . 2>/dev/null || true
+          cp dist/index.html . 2>/dev/null || true
+          git add -A chapters assets index.html 2>/dev/null || true
+          changed=$(git diff --cached --name-only | wc -l)
+          if [ "$changed" -eq 0 ]; then
+            echo "dist unchanged"
+            exit 0
+          fi
+          echo "changed files: $changed"
+
+          if [ "$changed" -le 300 ]; then
+            git -c user.name="$GITHUB_ACTOR" -c user.email="$GITHUB_ACTOR@users.noreply.github.com" \
+                commit -m "Update Phigros charts $(date -u +%Y-%m-%d)"
+            push_with_retry dist
+            echo "dist branch updated"
+            exit 0
+          fi
+
+          # Large update: commit & push in batches so every push stays small
+          # (each push only transfers blobs new since the previous one).
+          chapter_changed=$(git diff --cached --name-only | grep -c '^chapters/' || true)
+          if [ "$chapter_changed" -gt 0 ]; then
+            git -c user.name="$GITHUB_ACTOR" -c user.email="$GITHUB_ACTOR@users.noreply.github.com" \
+                commit -m "chapters $(date -u +%Y-%m-%d)" -- chapters
+            push_with_retry dist
+            echo "chapters pushed"
+          fi
+
+          block=()
+          for d in $(find assets/phigros -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort); do
+            block+=("$d")
+            if [ "${#block[@]}" -ge 50 ]; then
+              git -c user.name="$GITHUB_ACTOR" -c user.email="$GITHUB_ACTOR@users.noreply.github.com" \
+                  commit -m "assets batch $(date -u +%Y-%m-%d)" -- "${block[@]}"
+              push_with_retry dist
+              block=()
+            fi
+          done
+          if [ "${#block[@]}" -gt 0 ]; then
+            git -c user.name="$GITHUB_ACTOR" -c user.email="$GITHUB_ACTOR@users.noreply.github.com" \
+                commit -m "assets batch final $(date -u +%Y-%m-%d)" -- "${block[@]}"
+            push_with_retry dist
+          fi
+          if git diff --cached --quiet; then
+            echo "all batches pushed"
+          else
+            git -c user.name="$GITHUB_ACTOR" -c user.email="$GITHUB_ACTOR@users.noreply.github.com" \
+                commit -m "assets remainder $(date -u +%Y-%m-%d)"
+            push_with_retry dist
+            echo "remnant pushed"
+          fi
