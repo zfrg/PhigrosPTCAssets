@@ -22,6 +22,8 @@ EDITION = "Phigros"
 
 def song_id(song):
     """Public id = ``r`` + md5 of the original song id."""
+    if song.endswith(".0"):
+        song = song[:-2]
     return "r" + hashlib.md5(song.encode("utf-8")).hexdigest()
 
 
