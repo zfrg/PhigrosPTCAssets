@@ -51,6 +51,8 @@ def run(prefix, songs=None):
             if not level:
                 continue
             diff = level_value(raw)
+            if diff == 0.0:
+                continue
             owner = charter[idx] if idx < len(charter) else ""
             charts.append({
                 "id": sid_key + CHART_ID_PREFIX.get(level, "9") + level,
