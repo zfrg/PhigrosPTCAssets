@@ -106,13 +106,13 @@ def main():
         taptap.download(url, APK_FILE)
         apk_path = APK_FILE
 
-    unpack.run(
+    songs = unpack.run(
         apk_path,
         config,
         prev_dir=os.environ.get("DIST_PREV") or None,
         manifest_path=MANIFEST_FILE,
     )
-    build.run(prefix)
+    build.run(prefix, songs)
     if version:
         write_version(version)
 

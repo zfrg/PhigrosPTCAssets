@@ -24,9 +24,8 @@ from tqdm import tqdm
 from UnityPy import Environment
 from UnityPy.enums import ClassIDType
 
-DIST = "dist"
-WORK = "work"
-ASSETS = os.path.join(DIST, "assets", "phigros")
+from .common import ASSETS, DIST, WORK, save_songs
+
 CLASSES = (ClassIDType.TextAsset, ClassIDType.Sprite, ClassIDType.AudioClip)
 MANIFEST_FMT = 2
 
@@ -83,39 +82,38 @@ def load_game_info(apk_path):
 
 
 def collect_songs(game_info):
-    """Normalize song metadata keyed by song id -> info dict."""
+    """Normalize song metadata keyed by song id -> info dict.
+
+    Each ``SongsItem`` carries parallel arrays -- ``levels`` (difficulty
+    names), ``difficulty`` (chart constants) and ``charter`` -- which are
+    kept aligned as-is (a ``0.0`` constant means the difficulty is not
+    officially available but stays in place for completeness).
+    """
     songs = {}
     for _, chapter_songs in game_info["song"].items():
         for song in chapter_songs:
             difficulty = list(song["difficulty"])
             charter = list(song["charter"])
-            if len(difficulty) == 5:
-                difficulty.pop()
-            if difficulty and difficulty[-1] == 0.0:
-                difficulty.pop()
-                if charter:
-                    charter.pop()
+            levels = list(song.get("levels") or [])
+            n = len(difficulty)
+            if len(charter) < n:
+                charter += [""] * (n - len(charter))
+            if len(levels) < n:
+                levels += [""] * (n - len(levels))
             songs[song["songsId"]] = {
                 "name": song["songsName"],
                 "composer": song["composer"],
                 "illustrator": song["illustrator"],
                 "difficulty": [str(round(float(d), 1)) for d in difficulty],
-                "charter": list(charter),
+                "levels": levels[:n],
+                "charter": charter[:n],
             }
     return songs
 
 
 def write_meta(songs):
     shutil.rmtree(WORK, ignore_errors=True)
-    os.makedirs(WORK, exist_ok=True)
-    with open(os.path.join(WORK, "info.tsv"), "w", encoding="utf8") as f:
-        for sid, s in songs.items():
-            f.write("\t".join([sid, s["name"], s["composer"], s["illustrator"]] + s["charter"]))
-            f.write("\n")
-    with open(os.path.join(WORK, "difficulty.tsv"), "w", encoding="utf8") as f:
-        for sid, s in songs.items():
-            f.write("\t".join([sid] + s["difficulty"]))
-            f.write("\n")
+    save_songs(songs)
 
 
 # ---------------------------------------------------------------- catalog
@@ -159,10 +157,13 @@ def load_bundle_table(apk_path):
             key_value = key[key_position]
         else:
             raise ValueError("unsupported catalog key type: %r" % key_type)
+        bundle = None
         for _ in range(reader.read_int()):
             entry_position = reader.read_int()
             bundle = entry[4 + 28 * entry_position:4 + 28 * entry_position + 28]
             bundle = bundle[8] | (bundle[9] << 8)
+        if bundle is None:
+            continue
         table.append([key_value, bundle])
 
     for i in range(len(table)):
@@ -353,6 +354,21 @@ def handle(akey, reader, config, futures, pool):
 
 # ---------------------------------------------------------------- entry point
 
+def track_resource(resources, relpath):
+    """Record music / illustration filenames per song from an output path."""
+    parts = relpath.split("/")
+    if len(parts) < 4:
+        return
+    sid = parts[2]
+    name = parts[-1]
+    assets = resources.setdefault(sid, {"song": None, "images": []})
+    if name.lower().startswith("music."):
+        assets["song"] = name
+    elif name.lower().endswith(".png"):
+        if name not in assets["images"]:
+            assets["images"].append(name)
+
+
 def load_manifest(path):
     try:
         with open(path, encoding="utf8") as f:
@@ -384,8 +400,9 @@ def run(apk_path, config, prev_dir=None, manifest_path=None):
     shutil.rmtree(DIST, ignore_errors=True)
     os.makedirs(ASSETS, exist_ok=True)
 
-    write_meta(collect_songs(load_game_info(apk_path)))
     table = load_bundle_table(apk_path)
+    songs = collect_songs(load_game_info(apk_path))
+    resources = {}
     print("track entries:", len(table))
 
     prev_manifest = load_manifest(manifest_path) if manifest_path else {}
@@ -409,6 +426,7 @@ def run(apk_path, config, prev_dir=None, manifest_path=None):
                         os.makedirs(os.path.dirname(dst), exist_ok=True)
                         shutil.copy2(src, dst)
                         new_manifest[akey] = prev
+                        track_resource(resources, prev["out"])
                         cached += 1
                         continue
                 env = Environment()
@@ -418,6 +436,7 @@ def run(apk_path, config, prev_dir=None, manifest_path=None):
                     relpath = handle(ikey, ientry, config, futures, pool)
                     if relpath:
                         new_manifest[akey] = {"sha": bundle_sha, "out": relpath}
+                        track_resource(resources, relpath)
                         produced = True
                 if not produced:
                     skipped += 1
@@ -444,3 +463,10 @@ def run(apk_path, config, prev_dir=None, manifest_path=None):
 
     if manifest_path:
         save_manifest(manifest_path, new_manifest)
+
+    for sid, assets in resources.items():
+        if sid in songs:
+            songs[sid]["assets"] = assets
+    write_meta(songs)
+
+    return songs
