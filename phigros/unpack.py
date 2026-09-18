@@ -8,7 +8,6 @@ pulled from the addressables bundles. Everything is emitted straight into the
 """
 
 import base64
-import hashlib
 import json
 import os
 import shutil
@@ -27,7 +26,6 @@ from UnityPy.enums import ClassIDType
 from .common import ASSETS, DIST, WORK, save_songs
 
 CLASSES = (ClassIDType.TextAsset, ClassIDType.Sprite, ClassIDType.AudioClip)
-MANIFEST_FMT = 2
 
 try:
     from fsb5 import FSB5 as _FSB5
@@ -369,24 +367,7 @@ def track_resource(resources, relpath):
             assets["images"].append(name)
 
 
-def load_manifest(path):
-    try:
-        with open(path, encoding="utf8") as f:
-            data = json.load(f)
-    except Exception:
-        return {}
-    if not isinstance(data, dict) or data.get("fmt") != MANIFEST_FMT:
-        return {}
-    return data.get("entries", {})
-
-
-def save_manifest(path, manifest):
-    with open(path, "w", encoding="utf8") as f:
-        json.dump({"fmt": MANIFEST_FMT, "entries": manifest}, f,
-                  ensure_ascii=False, separators=(",", ":"))
-
-
-def run(apk_path, config, prev_dir=None, manifest_path=None):
+def run(apk_path, config):
     del _music_degraded[:]
     if config.get("music"):
         if _FSB5_OK:
@@ -403,11 +384,8 @@ def run(apk_path, config, prev_dir=None, manifest_path=None):
     table = load_bundle_table(apk_path)
     songs = collect_songs(load_game_info(apk_path))
     resources = {}
+    skipped = 0
     print("track entries:", len(table))
-
-    prev_manifest = load_manifest(manifest_path) if manifest_path else {}
-    new_manifest = {}
-    cached = skipped = 0
 
     thread = threading.Thread(target=_writer, daemon=True)
     thread.start()
@@ -417,25 +395,12 @@ def run(apk_path, config, prev_dir=None, manifest_path=None):
         with ZipFile(apk_path) as apk:
             for akey, bundle in tqdm(table, ncols=100, desc="bundles"):
                 data = apk.read("assets/aa/Android/%s" % bundle)
-                bundle_sha = hashlib.sha256(data).hexdigest()
-                prev = prev_manifest.get(akey)
-                if prev_dir and prev and prev.get("sha") == bundle_sha and prev.get("out"):
-                    src = os.path.join(prev_dir, prev["out"])
-                    if os.path.isfile(src):
-                        dst = os.path.join(DIST, prev["out"])
-                        os.makedirs(os.path.dirname(dst), exist_ok=True)
-                        shutil.copy2(src, dst)
-                        new_manifest[akey] = prev
-                        track_resource(resources, prev["out"])
-                        cached += 1
-                        continue
                 env = Environment()
                 env.load_file(data, name=akey)
                 produced = False
                 for ikey, ientry in env.files.items():
                     relpath = handle(ikey, ientry, config, futures, pool)
                     if relpath:
-                        new_manifest[akey] = {"sha": bundle_sha, "out": relpath}
                         track_resource(resources, relpath)
                         produced = True
                 if not produced:
@@ -444,7 +409,7 @@ def run(apk_path, config, prev_dir=None, manifest_path=None):
     _write_queue.put(None)
     thread.join()
     tqdm.write(
-        "extracted in %.1fs (%d cached, %d empty)" % (time.time() - start, cached, skipped)
+        "extracted in %.1fs (%d empty)" % (time.time() - start, skipped)
     )
     if _music_degraded:
         if _FSB5_OK:
@@ -460,9 +425,6 @@ def run(apk_path, config, prev_dir=None, manifest_path=None):
         )
     elif config.get("music"):
         tqdm.write("[music] lossless OGG rebuild used for all music tracks")
-
-    if manifest_path:
-        save_manifest(manifest_path, new_manifest)
 
     for sid, assets in resources.items():
         if sid in songs:

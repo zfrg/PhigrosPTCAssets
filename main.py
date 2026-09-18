@@ -3,16 +3,14 @@
 Flow:
   1. Fetch the latest version / download URL from TapTap (``phigros.taptap``).
   2. Compare against ``version.txt``; skip when there is nothing new.
-  3. Download the APK and unpack its assets into ``dist/`` (incremental:
-     unchanged bundles are copied from the previous dist checkout instead of
-     re-decoded; per-bundle hashes are tracked in ``extract.manifest.json``).
+  3. Download the APK and unpack its assets into ``dist/`` (full extraction:
+     every bundle is re-decoded from the APK on each run).
   4. Build ``dist/chapters/phigros.json`` from the dist tree.
   5. Write the new version back to ``version.txt`` (the workflow then commits
-     it and the manifest to the source branch and publishes ``dist/`` to the
-     ``dist`` branch).
+     it to the source branch and publishes ``dist/`` to the ``dist`` branch).
 
 Behavior is driven by repository variables / secrets exposed through the
-environment: URL_PREFIX, DIST_PREV, EXTRACT_CHART, EXTRACT_ILLUSTRATION,
+environment: URL_PREFIX, EXTRACT_CHART, EXTRACT_ILLUSTRATION,
 EXTRACT_ILLUSTRATION_BLUR, EXTRACT_ILLUSTRATION_LOWRES, EXTRACT_MUSIC.
 """
 
@@ -26,7 +24,6 @@ from phigros import build, taptap, unpack
 
 VERSION_FILE = "version.txt"
 APK_FILE = "app.apk"
-MANIFEST_FILE = "extract.manifest.json"
 
 
 def env_bool(name, default):
@@ -106,12 +103,7 @@ def main():
         taptap.download(url, APK_FILE)
         apk_path = APK_FILE
 
-    songs = unpack.run(
-        apk_path,
-        config,
-        prev_dir=os.environ.get("DIST_PREV") or None,
-        manifest_path=MANIFEST_FILE,
-    )
+    songs = unpack.run(apk_path, config)
     build.run(prefix, songs)
     if version:
         write_version(version)

@@ -50,40 +50,17 @@ jobs:
           sudo apt-get install -y -q libvorbis-dev libogg-dev ffmpeg
           pip install -r requirements.txt
 
-      - name: Check dist branch exists
-        id: check-dist
-        run: |
-          if git ls-remote --exit-code --heads origin dist >/dev/null 2>&1; then
-            echo "exists=1" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=0" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Fetch previous dist (incremental cache)
-        if: steps.check-dist.outputs.exists == '1'
-        uses: actions/checkout@v4
-        continue-on-error: true
-        with:
-          ref: dist
-          path: dist-cache
-          fetch-depth: 1
-
       - name: Run update
         run: |
-          if [ -d "$GITHUB_WORKSPACE/dist-cache/assets" ]; then
-            export DIST_PREV="$GITHUB_WORKSPACE/dist-cache"
-            echo "incremental cache found in $DIST_PREV"
-          else
-            echo "no previous dist found, will do a full extraction"
-          fi
+          echo "full extraction from latest APK"
           python main.py
         timeout-minutes: 90
         env:
           FORCE_UPDATE: ${{ github.event_name == 'workflow_dispatch' }}
 
-      - name: Commit version and manifest to source branch
+      - name: Commit version to source branch
         run: |
-          git add version.txt extract.manifest.json 2>/dev/null || true
+          git add version.txt 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "source branch unchanged"
           else
