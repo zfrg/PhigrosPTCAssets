@@ -78,6 +78,8 @@ jobs:
           fi
           python main.py
         timeout-minutes: 90
+        env:
+          FORCE_UPDATE: ${{ github.event_name == 'workflow_dispatch' }}
 
       - name: Commit version and manifest to source branch
         run: |

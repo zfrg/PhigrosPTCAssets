@@ -99,7 +99,7 @@ def main():
         version, url = fetched
         print("latest version:", version)
         old = read_version()
-        if version and old and not is_newer(version, old):
+        if version and old and not is_newer(version, old) and not env_bool("FORCE_UPDATE", False):
             print("already up to date (%s)" % version)
             return
         print("downloading apk...")

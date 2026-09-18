@@ -14,6 +14,8 @@ import os
 from .common import DIST, load_songs, resource_url, strip_dot0
 
 LEVEL_ORDER = ["EZ", "HD", "IN", "AT", "Legacy"]
+STANDARD_LEVELS = {"EZ", "HD", "IN", "AT"}
+CHART_KEY = {"EZ": 0, "HD": 1, "IN": 2, "AT": 3}
 CHART_ID_PREFIX = {"EZ": "0", "HD": "1", "IN": "2", "AT": "3"}
 ILLUSTRATION_ORDER = ["illustration.png", "illustrationlowres.png", "illustrationblur.png"]
 EDITION = "Phigros"
@@ -51,7 +53,7 @@ def run(prefix, songs=None):
             if not level:
                 continue
             diff = level_value(raw)
-            if diff == 0.0:
+            if diff == 0.0 and level in STANDARD_LEVELS:
                 continue
             owner = charter[idx] if idx < len(charter) else ""
             charts.append({
@@ -64,6 +66,8 @@ def run(prefix, songs=None):
                 "ranked": False,
                 "notes": 0,
             })
+
+        charts.sort(key=lambda c: CHART_KEY.get(c["level"], 4))
 
         assets = info.get("assets") or {}
         song_url = ""
