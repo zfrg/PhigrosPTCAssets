@@ -50,7 +50,17 @@ jobs:
           sudo apt-get install -y -q libvorbis-dev libogg-dev ffmpeg
           pip install -r requirements.txt
 
+      - name: Check dist branch exists
+        id: check-dist
+        run: |
+          if git ls-remote --exit-code --heads origin dist >/dev/null 2>&1; then
+            echo "exists=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=0" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Fetch previous dist (incremental cache)
+        if: steps.check-dist.outputs.exists == '1'
         uses: actions/checkout@v4
         continue-on-error: true
         with:
