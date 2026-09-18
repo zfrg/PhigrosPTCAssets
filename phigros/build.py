@@ -92,7 +92,7 @@ def run(prefix, songs=None):
     out = os.path.join(DIST, "chapters", "phigros.json")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
     print("phigros.json written:", out, "(%d songs)" % len(results))
 
     index = os.path.join(DIST, "index.html")
