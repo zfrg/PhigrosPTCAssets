@@ -13,6 +13,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from tqdm import tqdm
+
 _PHIGROS_APPID = 165287
 _CHARS = string.ascii_lowercase + string.digits
 
@@ -64,18 +66,44 @@ def latest(appid=_PHIGROS_APPID):
         return None
 
 
-def download(url, path):
-    """Download ``url`` to ``path`` with retry."""
+def download(url, path, *, desc="Downloading", unit="B", unit_scale=True):
+    """Download ``url`` to ``path`` with retry and progress bar.
+
+    Parameters
+    ----------
+    url : str
+        下载链接
+    path : str
+        保存路径
+    desc : str, optional
+        进度条描述, 默认 "Downloading"
+    unit : str, optional
+        单位, 默认 "B"
+    unit_scale : bool, optional
+        是否自动缩放单位 (KB, MB), 默认 True
+    """
+    total_size = None
+    downloaded = 0
     for attempt in range(3):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=300) as resp:
+                # 获取总大小(如果服务器提供)
+                if "Content-Length" in resp.headers:
+                    total_size = int(resp.headers["Content-Length"])
                 with open(path, "wb") as f:
+                    # 手动更新 tqdm, 避免 read() 返回类型冲突
+                    bar = tqdm(unit=unit, unit_scale=unit_scale,
+                               desc=desc, total=total_size,
+                               miniters=1, mininterval=0.5)
                     while True:
                         chunk = resp.read(1 << 16)
                         if not chunk:
                             break
                         f.write(chunk)
+                        downloaded += len(chunk)
+                        bar.update(len(chunk))
+                    bar.close()
             print("downloaded %s -> %s (%d bytes)" % (url, path, os.path.getsize(path)))
             return
         except Exception as exc:
