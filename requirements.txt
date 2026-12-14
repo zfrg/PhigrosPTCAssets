@@ -2,3 +2,5 @@ UnityPy==1.10.18
 tqdm>=4.66.0
 Pillow>=10.0.0
 fsb5
+boto3>=1.34.0
+apkutils>=2.0.1

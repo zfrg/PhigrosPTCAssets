@@ -1,32 +1,35 @@
-"""Build ``dist/chapters/phigros.json`` from the extracted dist tree.
+"""生成 PhiTogether 兼容的二级谱面库 ``chapters/phigros.json`` 并上传到 S3。
 
-The chart library strictly follows the schema used by
-https://ptc.realtvop.top/pt_songs.json
-Song resource URLs are assembled automatically from the actual layout of the
-dist tree (prefix + branch-relative path), so the JSON always matches whatever
-is hosted on the dist branch.
+数据结构严格沿用旧版(与 https://ptc.realtvop.top/pt_songs.json 同构),只改变
+资源 URL 的拼接方式——指向 S3 上的新对象布局::
+
+    {URL_PREFIX}/charts/{曲ID}/{难度}.json
+    {URL_PREFIX}/music/{曲ID}.{ogg|wav|m4a}
+    {URL_PREFIX}/illustrations/{曲ID}.png        (按可用变体自动降级)
+
+与旧版的关键差异:**只输出本次真正上传成功的资源**。旧版按元数据无条件拼 URL,
+失败时会产出 404;现在 ``phigros.json`` 与桶内实际内容始终一致。
 """
-
 import hashlib
 import json
-import os
+from collections import OrderedDict
 
-from .common import DIST, load_songs, resource_url, strip_dot0
+from .common import illustration_priority, resource_url, strip_dot0
 
-LEVEL_ORDER = ["EZ", "HD", "IN", "AT", "Legacy"]
-STANDARD_LEVELS = {"EZ", "HD", "IN", "AT"}
+LEVEL_ORDER = ("EZ", "HD", "IN", "AT", "Legacy")
+STANDARD_LEVELS = frozenset(("EZ", "HD", "IN", "AT"))
 CHART_KEY = {"EZ": 0, "HD": 1, "IN": 2, "AT": 3}
 CHART_ID_PREFIX = {"EZ": "0", "HD": "1", "IN": "2", "AT": "3"}
-ILLUSTRATION_ORDER = ["illustration.png", "illustrationlowres.png", "illustrationblur.png"]
 EDITION = "Phigros"
 
 
 def song_id(song):
-    """Public id = ``r`` + md5 of the song id without a trailing ``.0``."""
+    """对外曲ID = ``r`` + md5(去掉末尾 ``.0`` 的曲目 ID)。"""
     return "r" + hashlib.md5(strip_dot0(song).encode("utf-8")).hexdigest()
 
 
 def level_value(raw):
+    """把定数字符串转成数字;空值/未知返回 ``?``。"""
     if not raw or raw == "?":
         return "?"
     try:
@@ -35,73 +38,127 @@ def level_value(raw):
         return raw
 
 
-def run(prefix, songs=None):
-    """Build ``phigros.json``; reuse the unpacked ``songs`` when available."""
-    prefix = (prefix or "").rstrip("/")
-    meta = songs if songs is not None else load_songs()
-    results = []
-    for sid in sorted(meta):
-        info = meta[sid]
-        difficulty = info["difficulty"]
-        charter = info["charter"]
-        sid_key = song_id(sid)
+def slots(info):
+    """把曲目元数据展开为 ``{难度名: (定数, 谱师)}``,跳过官方未开放的难度。"""
+    difficulty = info.get("difficulty") or []
+    charter = info.get("charter") or []
+    levels = info.get("levels") or []
+    count = len(difficulty)
 
-        levels = info.get("levels") or LEVEL_ORDER[:len(difficulty)]
+    if len(levels) < count or not any(str(item).strip() for item in levels[:count]):
+        levels = [
+            LEVEL_ORDER[i] if i < len(LEVEL_ORDER) else "" for i in range(count)
+        ]
+
+    result = OrderedDict()
+    for index in range(count):
+        level = str(levels[index]).strip() if index < len(levels) else ""
+        if not level:
+            continue
+        raw = difficulty[index]
+        if raw == "" or raw is None:
+            continue  # 0.0:官方未开放
+        owner = charter[index] if index < len(charter) else ""
+        result[level] = (level_value(raw), owner)
+    return result
+
+
+def pick_illustration(illustrations):
+    """在已上传的曲绘里按 低清优先级 选一个;优先原图 > 低清 > 模糊,再按难度。"""
+    if not illustrations:
+        return None
+    priority = illustration_priority()
+    best = None
+    best_rank = None
+    for item in illustrations:
+        variant = item["variant"]
+        if variant not in priority:
+            continue
+        # 同一变体下,无难度后缀的整图优先于差分图
+        rank = (priority.index(variant), 1 if item["level"] else 0)
+        if best_rank is None or rank < best_rank:
+            best, best_rank = item, rank
+    return best["rel"] if best else None
+
+
+def render(prefix, songs, resources):
+    """构建谱面库字典。``resources`` 为 extract.run 返回的已上传资源表。"""
+    prefix = (prefix or "").rstrip("/")
+    results = []
+
+    for sid in sorted(songs):
+        info = songs[sid]
+        uploaded = resources.get(sid) or {}
+        uploaded_charts = uploaded.get("charts") or {}
+        if not uploaded_charts:
+            continue  # 没有任何谱面的条目对谱面库没有意义
+
+        sid_key = song_id(sid)
+        available = slots(info)
+
         charts = []
-        for idx, raw in enumerate(difficulty):
-            level = levels[idx] if idx < len(levels) else ""
-            if not level:
-                continue
-            diff = level_value(raw)
-            if diff == 0.0 and level in STANDARD_LEVELS:
-                continue
-            owner = charter[idx] if idx < len(charter) else ""
+        levels = list(available)
+        # 信息表未登记的难度(如 SP / Legacy):已提取到就照样入库,定数给 "?"
+        levels += sorted(set(uploaded_charts) - set(available))
+        for level in levels:
+            difficulty, owner = available.get(level, ("?", ""))
+            rel = uploaded_charts.get(level)
+            if rel is None:
+                continue  # 该难度本次未提取到,避免产出 404
             charts.append({
                 "id": sid_key + CHART_ID_PREFIX.get(level, "9") + level,
                 "song": sid_key,
                 "charter": owner,
-                "chart": resource_url(prefix, sid, "chart/" + level + ".json"),
+                "chart": resource_url(prefix, rel),
                 "level": level,
-                "difficulty": diff,
+                "difficulty": difficulty,
                 "ranked": False,
                 "notes": 0,
             })
+        if not charts:
+            continue
 
-        charts.sort(key=lambda c: CHART_KEY.get(c["level"], 4))
+        charts.sort(key=lambda item: CHART_KEY.get(item["level"], 4))
 
-        assets = info.get("assets") or {}
-        song_url = ""
-        illustration_url = ""
-        song_name = assets.get("song")
-        if song_name:
-            song_url = resource_url(prefix, sid, song_name)
-        illustration = next(
-            (n for n in ILLUSTRATION_ORDER if n in assets.get("images", [])), None)
-        if illustration:
-            illustration_url = resource_url(prefix, sid, illustration)
+        song_rel = uploaded.get("song")
+        illustration_rel = pick_illustration(uploaded.get("illustrations") or [])
 
         results.append({
             "id": sid_key,
             "charts": charts,
-            "composer": info["composer"],
-            "illustrator": info["illustrator"],
-            "name": info["name"],
-            "song": song_url,
+            "composer": info.get("composer") or "",
+            "illustrator": info.get("illustrator") or "",
+            "name": info.get("name") or "",
+            "song": resource_url(prefix, song_rel) if song_rel else "",
             "edition": EDITION,
-            "illustration": illustration_url,
+            "illustration": resource_url(prefix, illustration_rel) if illustration_rel else "",
             "bpm": 0,
             "duration": "00:00:00",
             "preview_start": "00:00:00",
         })
 
-    data = {"count": len(results), "next": None, "previous": None, "results": results}
-    out = os.path.join(DIST, "chapters", "phigros.json")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out, "w", encoding="utf8") as f:
-        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    print("phigros.json written:", out, "(%d songs)" % len(results))
+    return {
+        "count": len(results),
+        "next": None,
+        "previous": None,
+        "results": results,
+    }
 
-    index = os.path.join(DIST, "index.html")
-    with open(index, "w", encoding="utf8") as f:
-        f.write("")
-    print("index.html written:", index)
+
+def serialize(data):
+    """紧凑 JSON(与旧版 dist 分支上发布的 phigros.json 字节级风格一致)。"""
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def run(prefix, songs, resources, store, logger=None):
+    """生成 phigros.json 并上传;返回 (字典, 序列化后的字节)。"""
+    data = render(prefix, songs, resources)
+    payload = serialize(data)
+    store.put("chapters/phigros.json", payload.encode("utf-8"))
+    if logger:
+        charts = sum(len(item["charts"]) for item in data["results"])
+        logger.info(
+            "phigros.json 已上传: %d 首曲目 / %d 个谱面",
+            data["count"], charts,
+        )
+    return data, payload
