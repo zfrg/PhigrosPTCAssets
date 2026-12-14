@@ -38,6 +38,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Configure push credentials
         if: env.PUBLISH_TARGET == 'dist'
@@ -50,6 +52,11 @@ jobs:
           git config http.version HTTP/1.1
         env:
           PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
+
+      - name: Clean git history
+        run: |
+          git gc --prune=now --aggressive
+          git reflog expire --expire=now --all
 
       # 版本状态跟产物一起放在 dist 分支,构建前先取回来(与 S3 读对象等价)
       - name: Restore version from dist branch
