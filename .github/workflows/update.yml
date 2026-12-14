@@ -136,15 +136,23 @@ jobs:
           fi
           git add -A -- "${paths[@]}"
 
-          changed=$(git diff --cached --name-only | wc -l)
-          echo "changed files: $changed"
-          if [ "$changed" -eq 0 ]; then
+          date=$(date -u +%Y-%m-%d)
+
+          changed_paths() {
+            # -z:NUL 分隔。曲名含日文/中文时 git 默认会输出
+            # "charts/...\343\201.../EZ.json" 这种带引号转义的形式,
+            # 直接当 pathspec 会匹配不到,因此必须用 -z 拿原始字节。
+            git diff --cached --name-only -z
+          }
+
+          mapfile -d '' -t all < <(changed_paths)
+          if [ "${#all[@]}" -eq 0 ]; then
             echo "dist unchanged"
             exit 0
           fi
+          echo "changed files: ${#all[@]}"
 
-          date=$(date -u +%Y-%m-%d)
-          if [ "$changed" -le 300 ]; then
+          if [ "${#all[@]}" -le 300 ]; then
             commit_as "Update Phigros charts $date"
             push_with_retry dist
             echo "dist branch updated"
@@ -152,7 +160,15 @@ jobs:
           fi
 
           # 资源分批:每 50 个文件一个 commit,push 一次
-          mapfile -t rest < <(git diff --cached --name-only | grep -v '^chapters/')
+          rest=()
+          has_chapters=0
+          for f in "${all[@]}"; do
+            case "$f" in
+              chapters/*) has_chapters=1 ;;
+              *) rest+=("$f") ;;
+            esac
+          done
+
           block=()
           for f in "${rest[@]}"; do
             block+=("$f")
@@ -168,7 +184,7 @@ jobs:
           fi
 
           # 谱面库索引最后推:此时它引用的资源都已就位
-          if git diff --cached --name-only | grep -q '^chapters/'; then
+          if [ "$has_chapters" -eq 1 ]; then
             commit_as "chapters $date" -- chapters
             push_with_retry dist
           fi
