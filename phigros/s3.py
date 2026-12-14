@@ -1,6 +1,8 @@
 """S3 兼容对象存储上传。
 
-所有构建产物(谱面、音乐、曲绘、phigros.json)都直接上传到 S3,不在本地落盘。
+``PUBLISH_TARGET=s3``(默认)时的存储后端:所有构建产物(谱面、音乐、曲绘、
+phigros.json)都直接上传到 S3,不在本地落盘;``dist`` 目标的同接口实现见
+``phigros.diststore``。
 连接参数全部来自环境变量,CI 中由 GitHub Secrets/Variables 注入:
 
 ======================  =========================================================
@@ -158,6 +160,10 @@ class S3Store:
     def ping(self):
         """做一次最小列举,用于在下载 APK 之前快速暴露凭证/网络问题。"""
         self.load_existing()
+
+    def describe(self, rel):
+        """对象的可读地址,仅用于日志。"""
+        return "s3://%s/%s" % (self._bucket, self.key(rel))
 
     def get_text(self, rel, default=""):
         """读取一个文本对象;对象不存在时返回 ``default``。"""

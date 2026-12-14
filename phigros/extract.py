@@ -1,10 +1,10 @@
-"""把 Phigros APK 的资源直接上传到 S3(不在本地落盘)。
+"""把 Phigros APK 的资源直接写入存储后端(S3 或 dist,不经过中间产物目录)。
 
 移植自 YFY0109/Phigros-Resource-Extractor 的 src/resource.py(GPL-3.0),相对上游
 的差异:
 
-1. 产物不写本地目录,而是经 ``phigros.s3.S3Store`` 直接上传,因此去重改由
-   S3 的 md5/ETag 比对完成(见 ``s3.S3Store.put``),不再需要跨版本硬链接;
+1. 产物不写中间目录,而是经存储后端(``s3.S3Store`` / ``diststore.DistStore``)
+   直接写出,去重由后端的 md5/ETag 比对完成,不再需要跨版本硬链接;
 2. 对象 key 布局为 ``charts/{曲ID}/{难度}.json``、``music/{曲ID}.ogg``、
    ``illustrations*[/{曲ID}[_难度]].png``,与 phigros.json 中的 URL 一一对应;
 3. 保留旧版的三级音乐降级链(原样保留 → fsb5 无损重建 → ffmpeg 重编码),

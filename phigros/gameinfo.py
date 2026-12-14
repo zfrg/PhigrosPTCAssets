@@ -5,7 +5,7 @@
 
 1. 只依赖 ``GameInformation`` 一个 MonoBehaviour(不再要求 GetCollectionControl /
    TipsProvider),减少因 typetree 不匹配导致的整体失败;
-2. 直接返回内存中的字典,不落盘 CSV——本项目的产物全部上传 S3;
+2. 直接返回内存中的字典,不落盘 CSV——本项目的产物全部写入存储后端;
 3. 同时兼容 3.x 的 ``globalgamemanagers.assets + level0`` 与 4.x 的
    ``data.unity3d`` 两种 APK 布局。
 

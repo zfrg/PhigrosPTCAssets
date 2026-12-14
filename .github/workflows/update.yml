@@ -5,8 +5,9 @@ on:
     - cron: "0 2 * * 1"
   workflow_dispatch:
 
+# dist 分支推送需要 contents:write(s3 模式下该权限用不到,但无法按条件授予)
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: update-charts
@@ -16,9 +17,11 @@ jobs:
   update:
     runs-on: ubuntu-latest
     env:
+      # 发布目标:s3(默认)或 dist(旧方案,分批推 dist 分支)
+      PUBLISH_TARGET: ${{ vars.PUBLISH_TARGET || 's3' }}
       # 谱面库 URL 前缀(CDN / 自定义域名,结尾不加 /)
       URL_PREFIX: ${{ vars.URL_PREFIX }}
-      # S3 连接参数
+      # S3 连接参数(dist 模式下不读取)
       S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
       S3_REGION: ${{ secrets.S3_REGION }}
       S3_BUCKET: ${{ secrets.S3_BUCKET }}
@@ -36,6 +39,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Configure push credentials
+        if: env.PUBLISH_TARGET == 'dist'
+        run: |
+          if [ -n "$PUSH_TOKEN" ]; then
+            git remote set-url origin "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git"
+          fi
+          # Tune git for large binary pushes (avoids HTTP 500 / sideband disconnect)
+          git config http.postBuffer 524288000
+          git config http.version HTTP/1.1
+        env:
+          PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
+
+      # 版本状态跟产物一起放在 dist 分支,构建前先取回来(与 S3 读对象等价)
+      - name: Restore version from dist branch
+        if: env.PUBLISH_TARGET == 'dist'
+        run: |
+          mkdir -p dist
+          if git fetch --no-tags --depth=1 origin dist 2>/dev/null \
+              && git cat-file -e origin/dist:version.txt 2>/dev/null; then
+            git show origin/dist:version.txt > dist/version.txt
+            echo "dist 分支上次版本: $(cat dist/version.txt)"
+          else
+            echo "dist 分支尚无 version.txt(首次构建,将直接构建)"
+          fi
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -47,8 +75,101 @@ jobs:
           sudo apt-get install -y -q libvorbis-dev libogg-dev ffmpeg
           pip install -r requirements.txt
 
-      - name: Build and upload to S3
+      - name: Build and publish
         run: python main.py
         timeout-minutes: 90
         env:
           FORCE_UPDATE: ${{ github.event_name == 'workflow_dispatch' }}
+
+      # ------------------------------------------------------------------
+      # 分批推 dist 分支:初次上传可能有数千个文件,一次性 push 容易触发
+      # HTTP 500 / sideband 断开,因此按小批次提交并逐批 push,
+      # 每次 push 只传输自上一批以来新增的 blob。
+      # 资源(谱面/音乐/曲绘)先推,`chapters/phigros.json` 最后推,
+      # 避免索引在窗口期内引用尚未上传的文件。
+      # ------------------------------------------------------------------
+      - name: Publish dist branch
+        if: env.PUBLISH_TARGET == 'dist'
+        timeout-minutes: 60
+        run: |
+          set -e
+          push_with_retry() {
+            for attempt in 1 2 3; do
+              if git push origin "$1"; then
+                return 0
+              fi
+              echo "push of $1 attempt $attempt failed, retrying in 15s..."
+              sleep 15
+            done
+            echo "push of $1 failed after 3 attempts"
+            exit 1
+          }
+          commit_as() {
+            git -c user.name="$GITHUB_ACTOR" -c user.email="$GITHUB_ACTOR@users.noreply.github.com" \
+                commit -m "$1" "${@:2}"
+          }
+
+          if ! git ls-remote --exit-code --heads origin dist >/dev/null 2>&1; then
+            git checkout --force --orphan dist
+            git rm -rf . >/dev/null 2>&1 || true
+            commit_as "Initialize dist branch" --allow-empty
+            git push origin dist
+          fi
+          git checkout --force -B dist origin/dist
+
+          # 用本次产物覆盖分支内容,先清掉旧文件以免残留已下线的资源
+          for d in chapters charts music illustrations illustrationsLowRes illustrationsBlur avatars; do
+            rm -rf "$d"
+          done
+          rm -f version.txt index.html
+          cp -r dist/. .
+
+          # 只 add 产物路径:切到 dist 分支后 .gitignore 已不存在,
+          # `git add -A` 会把暂存用的 dist/ 目录本身也加进去
+          paths=()
+          for p in chapters charts music illustrations illustrationsLowRes illustrationsBlur avatars version.txt index.html; do
+            [ -e "$p" ] && paths+=("$p")
+          done
+          if [ "${#paths[@]}" -eq 0 ]; then
+            echo "no artifacts produced"
+            exit 0
+          fi
+          git add -A -- "${paths[@]}"
+
+          changed=$(git diff --cached --name-only | wc -l)
+          echo "changed files: $changed"
+          if [ "$changed" -eq 0 ]; then
+            echo "dist unchanged"
+            exit 0
+          fi
+
+          date=$(date -u +%Y-%m-%d)
+          if [ "$changed" -le 300 ]; then
+            commit_as "Update Phigros charts $date"
+            push_with_retry dist
+            echo "dist branch updated"
+            exit 0
+          fi
+
+          # 资源分批:每 50 个文件一个 commit,push 一次
+          mapfile -t rest < <(git diff --cached --name-only | grep -v '^chapters/')
+          block=()
+          for f in "${rest[@]}"; do
+            block+=("$f")
+            if [ "${#block[@]}" -ge 50 ]; then
+              commit_as "assets batch $date" -- "${block[@]}"
+              push_with_retry dist
+              block=()
+            fi
+          done
+          if [ "${#block[@]}" -gt 0 ]; then
+            commit_as "assets batch final $date" -- "${block[@]}"
+            push_with_retry dist
+          fi
+
+          # 谱面库索引最后推:此时它引用的资源都已就位
+          if git diff --cached --name-only | grep -q '^chapters/'; then
+            commit_as "chapters $date" -- chapters
+            push_with_retry dist
+          fi
+          echo "all batches pushed"

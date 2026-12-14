@@ -1,4 +1,4 @@
-"""生成 PhiTogether 兼容的二级谱面库 ``chapters/phigros.json`` 并上传到 S3。
+"""生成 PhiTogether 兼容的二级谱面库 ``chapters/phigros.json`` 并写入存储后端。
 
 数据结构严格沿用旧版(与 https://ptc.realtvop.top/pt_songs.json 同构),只改变
 资源 URL 的拼接方式——指向 S3 上的新对象布局::
