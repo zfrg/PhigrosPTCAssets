@@ -5,6 +5,7 @@
 及其 ``_难度`` 差分后缀归类;音乐按文件名 ``music.*`` 归类。
 """
 import os
+import re
 
 # 曲绘变体 -> 输出目录(与 phigros.build 的取用顺序对应)
 ILLUSTRATION_DIRS = {
@@ -21,8 +22,53 @@ ILLUSTRATION_FLAGS = {
 }
 
 
+def _parse_illustration_key(key):
+    """从 Addressables key 里检测曲绘资产,并解析变体与难度等级。
+
+    使用``后缀匹配``而非解析 stem 结构,更兼容 4.x APK catalog key 格式的变化。
+
+    返回 ``(变体, 难度, 曲目ID)``, 如不匹配返回 ``(None, None, None)``。
+
+    支持的 key 格式(均为 ``<sid>.0/Illustration<variant>[<diff>].png``):
+        IllustrationLowRes.png              -> ("lowres", None, <sid>)
+        IllustrationLowRes_EZ.png           -> ("lowres", "EZ", <sid>)
+        IllustrationLowRes_HD.png           -> ("lowres", "HD", <sid>)
+        IllustrationLowRes_IN.png           -> ("lowres", "IN", <sid>)
+        IllustrationLowRes_AT.png           -> ("lowres", "AT", <sid>)
+        Illustration.png                    -> ("base", None, <sid>)
+        IllustrationBlur.png                -> ("blur", None, <sid>)
+    """
+    # IllustrationLowRes 变体(优先检查,因为默认仅上传低清)
+    m = re.match(r'^(.+?)\.0/IllustrationLowRes(_EZ|_HD|_IN|_AT)?\.png$', key)
+    if m:
+        sid = m.group(1)
+        diff = m.group(2)  # _EZ|_HD|_IN|_AT 或 None
+        variant = "lowres"
+        level = diff[1:] if diff else None  # 去掉前导下划线
+        return variant, level, sid
+
+    # base Illustration
+    m = re.match(r'^(.+?)\.0/Illustration(_EZ|_HD|_IN|_AT)?\.png$', key)
+    if m:
+        sid = m.group(1)
+        diff = m.group(2) or None
+        variant = "base"
+        level = diff[1:] if diff else None
+        return variant, level, sid
+
+    # IllustrationBlur
+    m = re.match(r'^(.+?)\.0/IllustrationBlur\.png$', key)
+    if m:
+        sid = m.group(1)
+        return "blur", None, sid
+
+    return None, None, None
+
+
 def illustration_variant(stem):
     """把 ``Illustration*`` 文件名解析为 ``(变体, 难度后缀)``。
+
+    使用后缀匹配而非结构解析,兼容 4.x APK key 格式变化。
 
     无法识别时返回 ``(None, None)``。例如::
 
@@ -32,16 +78,24 @@ def illustration_variant(stem):
         IllustrationLowRes_EZ   -> ("lowres", "EZ")
         Illustration_AT         -> ("base", "AT")
     """
-    rest = stem[len("Illustration"):]
-    if rest.startswith("_"):
-        return "base", (rest[1:] or None)
-    for prefix, variant in (("LowRes", "lowres"), ("Blur", "blur")):
-        if rest.startswith(prefix):
-            tail = rest[len(prefix):]
-            if tail.startswith("_"):
-                return variant, (tail[1:] or None)
-            return variant, None
-    if rest == "":
+    # 先重构成完整 key 形式再使用 _parse_illustration_key
+    # stem 如 "IllustrationLowRes" -> key 如 "something.0/IllustrationLowRes.png"
+    # 但我们没有完整 key,只能对 stem 直接用后缀规则
+    if stem == "Illustration":
+        return "base", None
+    if stem == "IllustrationBlur":
+        return "blur", None
+    if stem == "IllustrationLowRes":
+        return "lowres", None
+    if stem.startswith("IllustrationLowRes_"):
+        diff = stem[len("IllustrationLowRes_"):]
+        return "lowres", diff
+    if stem.startswith("Illustration_"):
+        diff = stem[len("Illustration_"):]
+        return "base", diff
+    if stem.endswith("IllustrationLowRes"):
+        return "lowres", None
+    if stem.endswith("Illustration"):
         return "base", None
     return None, None
 
@@ -72,8 +126,11 @@ def classify(key):
     if stem == "music":
         return "music", parent, None
     if ext == ".png" and stem.startswith("Illustration"):
-        variant, level = illustration_variant(stem)
+        # 使用后缀匹配代替 illustration_variant()
+        variant, level, sid = _parse_illustration_key(key)
         if variant is None:
             return None
+        # 返回 (variant, level) 与旧接口兼容: (variant, level)
+        # 但 classify 里 extra 位置期望是 (variant, level), 所以这里直接返回
         return "illustration", parent, (variant, level)
     return None

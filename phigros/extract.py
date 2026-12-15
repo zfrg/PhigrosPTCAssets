@@ -25,7 +25,7 @@ from UnityPy.enums import ClassIDType
 from . import audio
 from .catalog import parse as parse_catalog
 from .common import strip_dot0
-from .keys import ILLUSTRATION_DIRS, ILLUSTRATION_FLAGS, classify
+from .keys import ILLUSTRATION_DIRS, ILLUSTRATION_FLAGS, classify, _parse_illustration_key
 from .native_libs import check_available as check_music_libs
 
 # 需要读取的 Unity 资产类型
@@ -163,7 +163,11 @@ def handle(key, entry, types, store, pool, logger, resources, futures):
         return True
 
     if kind == "illustration":
-        variant, level = extra
+        # 使用后缀匹配解析(不依赖 classify() 的 illustration_variant),
+        # 更兼容 4.x APK catalog key 格式
+        variant, level, sid = _parse_illustration_key(key)
+        if variant is None:
+            return False
         if not types.get(ILLUSTRATION_FLAGS[variant]):
             return False
         obj = _decode(entry)
