@@ -113,6 +113,19 @@ def test_illustration_lowres_only(env):
     assert "illustrationsLowRes/foo.png" in store._existing
 
 
+def test_illustration_from_jpg(env):
+    """4.x APK 里的曲绘是 .jpg,提取产物仍统一转存为 .png。"""
+    image = Image.new("RGB", (8, 8), (0, 0, 255))
+    produced, resources, store = _handle(
+        env, "foo.0/IllustrationLowRes.jpg", FakeObject(image=image)
+    )
+    assert produced is True
+    assert resources["foo"]["illustrations"] == [
+        {"variant": "lowres", "level": None, "rel": "illustrationsLowRes/foo.png"}
+    ]
+    assert "illustrationsLowRes/foo.png" in store._existing
+
+
 def test_illustration_differential_level(env):
     image = Image.new("RGB", (8, 8))
     _handle(env, "foo.0/IllustrationLowRes_EZ.png", FakeObject(image=image))

@@ -31,6 +31,26 @@ def test_classify_illustration():
         ("illustration", "foo.0", ("base", "AT"))
 
 
+def test_classify_illustration_jpg():
+    """4.x APK 里的曲绘是 .jpg,只认 .png 会把整批曲绘静默丢掉。"""
+    assert classify("foo.0/Illustration.jpg") == \
+        ("illustration", "foo.0", ("base", None))
+    assert classify("foo.0/IllustrationLowRes.jpg") == \
+        ("illustration", "foo.0", ("lowres", None))
+    assert classify("foo.0/IllustrationBlur.jpg") == \
+        ("illustration", "foo.0", ("blur", None))
+    assert classify("foo.0/IllustrationLowRes_HD.jpg") == \
+        ("illustration", "foo.0", ("lowres", "HD"))
+    assert classify("foo.0/IllustrationBlur_AT.jpg") == \
+        ("illustration", "foo.0", ("blur", "AT"))
+
+
+def test_classify_illustration_locked_variant_skipped():
+    """第九章锁定态曲绘(.c9Locked)不是可发布的曲绘,应当跳过。"""
+    assert classify("foo.0/Illustration.jpg.c9Locked") is None
+    assert classify("foo.0/IllustrationLowRes.jpg.c9Locked") is None
+
+
 def test_classify_avatar():
     assert classify("avatar.someone") == ("avatar", "someone", None)
     assert classify("avatar.someone.png") == ("avatar", "someone", None)
